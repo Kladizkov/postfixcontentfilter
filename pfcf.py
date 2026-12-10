@@ -294,7 +294,10 @@ class CustomSMTPHandler(AsyncMessage):
                             message.replace_header('Content-Transfer-Encoding', 'base64')
                         else:
                             message.set_payload(warning_html.encode('utf-8'))
-                            message.replace_header('Content-Transfer-Encoding', '8bit')
+                            if message.get('Content-Transfer-Encoding') is not None:
+                                message.replace_header('Content-Transfer-Encoding', '8bit')
+                            else:
+                                message.add_header('Content-Transfer-Encoding', '8bit')
                         message.set_type('text/html')
                         message.set_charset('utf-8')
                         logging.info("Warning text added to HTML message")
@@ -309,7 +312,10 @@ class CustomSMTPHandler(AsyncMessage):
                             message.replace_header('Content-Transfer-Encoding', 'base64')
                         else:
                             message.set_payload(warning_plain.encode('utf-8'))
-                            message.replace_header('Content-Transfer-Encoding', '8bit')
+                            if message.get('Content-Transfer-Encoding') is not None:
+                                message.replace_header('Content-Transfer-Encoding', '8bit')
+                            else:
+                                message.add_header('Content-Transfer-Encoding', '8bit')
                         message.set_type('text/plain')
                         message.set_charset('utf-8')
                         logging.info("Warning text added to plain text message")
