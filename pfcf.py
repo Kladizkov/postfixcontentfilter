@@ -13,6 +13,43 @@ import re
 from bs4 import BeautifulSoup
 import base64
 
+class DeliveryError(Exception):
+    """Forwarding failed; the upstream SMTP client must retry."""
+
+
+class AllRecipientsSMTP(smtplib.SMTP):
+    def sendmail(self, from_addr, to_addrs, msg, mail_options=(), rcpt_options=()):
+        """Send DATA only after every recipient accepts the SMTP envelope.
+
+        send_message() still handles serialization, Bcc removal and SMTPUTF8.
+        """
+        self.ehlo_or_helo_if_needed()
+        if isinstance(to_addrs, str):
+            to_addrs = [to_addrs]
+        if not to_addrs:
+            raise smtplib.SMTPRecipientsRefused({})
+        options = list(mail_options) if self.does_esmtp else []
+        if self.does_esmtp and self.has_extn('size'):
+            options.append('size=%d' % len(msg))
+        code, reply = self.mail(from_addr, options)
+        if code != 250:
+            self.rset()
+            raise smtplib.SMTPSenderRefused(code, reply, from_addr)
+        refused = {}
+        for recipient in to_addrs:
+            code, reply = self.rcpt(recipient, rcpt_options)
+            if code not in (250, 251):
+                refused[recipient] = (code, reply)
+        if refused:
+            self.rset()
+            raise smtplib.SMTPRecipientsRefused(refused)
+        code, reply = self.data(msg)
+        if code != 250:
+            self.rset()
+            raise smtplib.SMTPDataError(code, reply)
+        return {}
+
+
 def insert_warning_into_body(warning_html, html_content):
     soup = BeautifulSoup(html_content, 'html.parser')
 
@@ -29,6 +66,12 @@ class CustomSMTPHandler(AsyncMessage):
         super().__init__()
         self.config = config
         self.load_config()
+
+    async def handle_DATA(self, server, session, envelope):
+        try:
+            return await super().handle_DATA(server, session, envelope)
+        except DeliveryError:
+            return '451 4.3.0 Message forwarding failed; please retry later'
 
     def load_config(self):
         self.warnOnUnknownDomain = self.config.getboolean('default', 'WarnOnUnknownDomain', fallback=False)
@@ -357,15 +400,14 @@ class CustomSMTPHandler(AsyncMessage):
                 send_to = xrcpttos_filtered if (mailToFilter == 1 and xrcpttos_filtered) else xrcpttos
                 logging.info("Allowed recipients: %s", ', '.join(send_to))
                 if send_to:
-                    with smtplib.SMTP('localhost', 10026) as server:
-                        try:
+                    try:
+                        with AllRecipientsSMTP('localhost', 10026, timeout=30) as server:
                             server.send_message(message, from_addr=mailfrom, to_addrs=send_to)
-                        except Exception as e:
-                            syslog.syslog(f'pfcf: Exception during send_message - {str(e)}')
-                            logging.error("Exception during send_message")
-                            logging.error(traceback.format_exc())
-                            logging.error("Failed message content:\n%s", message.as_string())
-                        logging.info("Send successful")
+                    except Exception as e:
+                        syslog.syslog(f'pfcf: Exception during forwarding - {str(e)}')
+                        logging.exception("Message forwarding failed; requesting upstream retry")
+                        raise DeliveryError("Downstream SMTP delivery failed") from e
+                    logging.info("Send successful")
 
             if mailRejected:
                 x = datetime.datetime.now().strftime("%a, %d %b %Y %H:%M:%S +0530")
@@ -394,6 +436,8 @@ Email from {mailfrom} could not be sent to one or more recipients as it violates
                         server.sendmail(self.bounceSender, recipient, content)
                 logging.info("One or more messages rejected")
 
+        except DeliveryError:
+            raise
         except Exception as e:
             syslog.syslog(f'pfcf: SMTP send exception - {str(e)}')
             logging.error("SMTP send exception")
