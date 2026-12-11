@@ -138,7 +138,7 @@ class CustomSMTPHandler(AsyncMessage):
         # --- UNKNOWN DOMAIN WARNING ---
         sender_domain = mailfrom.split('@')[-1].lower() if '@' in mailfrom else ''
         # Extract sender_domain from "From:" header in the message body
-        from_header = message.get('From', '')
+        from_header = str(message.get('From', '') or '')
         match = re.search(r'@([a-zA-Z0-9.-]+)', from_header)
         if match:
             sender_domain_in_fromheader = match.group(1).lower()

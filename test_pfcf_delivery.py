@@ -2,7 +2,8 @@ import asyncio
 import logging
 import smtplib
 import unittest
-from email.message import EmailMessage
+from email.header import Header
+from email.message import EmailMessage, Message
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -62,7 +63,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertNotIn(b'Bcc:', smtp.data.call_args.args[0])
         self.assertIn('Bcc', msg)
 
-    def handle_data(self, failure=None):
+    def handle_data(self, failure=None, from_header=None):
         handler = object.__new__(pfcf.CustomSMTPHandler)
         pfcf.AsyncMessage.__init__(handler)
         handler.warnOnUnknownDomain = False
@@ -77,9 +78,21 @@ class DeliveryTests(unittest.TestCase):
         with patch('pfcf.AllRecipientsSMTP') as smtp, patch('pfcf.logging.info') as info, patch('pfcf.logging.exception'):
             smtp.side_effect = failure if type(failure) is OSError else None
             smtp.return_value.__enter__.return_value.send_message.side_effect = failure
+            if from_header is not None:
+                prepared = Message()
+                prepared['From'] = from_header
+                prepared['X-MailFrom'] = envelope.mail_from
+                prepared['X-RcptTo'] = envelope.rcpt_tos[0]
+                prepared.set_payload('Hello')
+                handler.prepare_message = Mock(return_value=prepared)
             response = asyncio.run(handler.handle_DATA(None, session, envelope))
             success_logged = any(c.args == ('Send successful',) for c in info.call_args_list)
         return response, success_logged
+
+    def test_header_object_from_is_accepted(self):
+        response, logged = self.handle_data(from_header=Header('Sender <sender@external.example>'))
+        self.assertTrue(response.startswith('250'))
+        self.assertTrue(logged)
 
     def test_handler_success_returns_250(self):
         response, logged = self.handle_data()
